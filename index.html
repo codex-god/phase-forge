@@ -381,7 +381,8 @@
     const CHAMBERS = [
       {
         name: "01: Standing Wave",
-        hint: "TAP 90° BURST TO RIDE CREST OVER SPIKES",
+        hint: "HOLD: SURF THE CREST OVER SPIKES",
+        phase0: 4.5,
         e1: { x: 26, y: 52 },
         e2: { x: 134, y: 52 },
         start: { x: 12, y: 45 },
@@ -404,7 +405,7 @@
       },
       {
         name: "02: Resonant Lift",
-        hint: "PUMP INCLINE · DUCK OVERHEAD BARRIER",
+        hint: "TAP EACH SECOND UNDER WALL, HOLD",
         e1: { x: 24, y: 66 },
         e2: { x: 136, y: 26 },
         start: { x: 12, y: 61 },
@@ -424,12 +425,12 @@
           return incline - wave * (this.amp * blend);
         },
         dampeners: [
-          { x1: 68, y1: 10, x2: 86, y2: 48 }
+          { x1: 66, y1: 10, x2: 82, y2: 42 }
         ]
       },
       {
         name: "03: Phase Inversion",
-        hint: "TAP 90° BURST TO DUCK DUAL MONOLITHS",
+        hint: "TAP EACH SECOND UNDER MONOLITHS, HOLD",
         e1: { x: 24, y: 44 },
         e2: { x: 136, y: 44 },
         start: { x: 12, y: 38 },
@@ -439,7 +440,7 @@
         amp: 6.2,
         getSurfaceY: function(x, p) {
           if (x <= 24) return 39 + (x - 12) * (5 / 12);
-          if (x >= 134) return 44;
+          if (x >= 134) return 46;
           const blendIn = Math.min(1, Math.max(0, (x - 24) / 8));
           const blendOut = Math.min(1, Math.max(0, (134 - x) / 8));
           const blend = Math.min(blendIn, blendOut);
@@ -447,13 +448,13 @@
           return 46 - wave * (this.amp * blend);
         },
         dampeners: [
-          { x1: 54, y1: 10, x2: 74, y2: 43 },
-          { x1: 94, y1: 10, x2: 114, y2: 43 }
+          { x1: 54, y1: 10, x2: 74, y2: 40 },
+          { x1: 94, y1: 10, x2: 114, y2: 40 }
         ]
       },
       {
         name: "04: Acoustic Catapult",
-        hint: "RUSH SPEED CHUTE · SCOOP AT BOWL TO LAUNCH",
+        hint: "HOLD THROUGH THE BOWL TO LAUNCH",
         e1: { x: 42, y: 70 },
         e2: { x: 138, y: 32 },
         start: { x: 12, y: 30 },
@@ -463,8 +464,8 @@
         k: 0.18,
         amp: 6.0,
         getSurfaceY: function(x, p) {
-          if (x <= 20) return 32;
-          if (x <= 40) return 32 + (x - 20) * 1.8;
+          if (x <= 20) return 32 + (x - 12) * 0.25;
+          if (x <= 40) return 34 + (x - 20) * 1.8;
           if (x >= 95) return 48;
           const blend = Math.max(0, 1 - Math.abs(x - 48) / 14);
           const wave = Math.cos(this.k * (x - 40) - p);
@@ -476,7 +477,7 @@
       },
       {
         name: "05: Harmonic Crucible",
-        hint: "DUCK THE MONOLITH · SCOOP OVER THE VOID",
+        hint: "TAP UNDER WALL, HOLD TO LAUNCH",
         e1: { x: 22, y: 60 },
         e2: { x: 140, y: 26 },
         start: { x: 12, y: 55 },
@@ -497,7 +498,7 @@
           return incline - wave * (this.amp * blend);
         },
         dampeners: [
-          { x1: 48, y1: 10, x2: 68, y2: 44 },
+          { x1: 46, y1: 10, x2: 62, y2: 42 },
           { x1: 94, y1: 68, x2: 126, y2: 88, spike: true }
         ]
       }
@@ -518,7 +519,7 @@
       u.fill(0);
       uPrev.fill(0);
       uNext.fill(0);
-      phase = 0;
+      phase = ch.phase0 || 0;
       camX = ch.start.x + 20;
       camY = ch.start.y;
     }
@@ -654,6 +655,7 @@
       }
 
       const grav = 0.042;
+      const TRACT = 0.07, HOLD_DRAG = 0.97;
       let vx = (core.x - core.px) * 0.994;
       let vy = (core.y - core.py) * 0.994 + grav;
 
@@ -684,7 +686,7 @@
         const dx = 0.5;
         const dy = ch.getSurfaceY(core.x + dx, phase) - ch.getSurfaceY(core.x - dx, phase);
         const scoopSlope = dy / (2 * dx);
-        if (isHolding && scoopSlope < -0.05) {
+        if (isHolding && scoopSlope < 1.5) {
           core.launched = true;
           const launchVx = 1.38;
           const launchVy = -1.48;
@@ -710,21 +712,17 @@
         const slopeForce = slope * grav;
 
         // Wave surfing acoustic traction:
-        // Downward slopes reward holding with kinetic acceleration;
-        // Uphill wave slopes brake mistimed holding!
+        // Holding pulls the core up toward the nearest crest, so it surfs
+        // the travelling crest; release and it slides into a trough.
         let traction = 0;
-        if (isHolding || gameState === S_ATTRACT) {
-          if (slope > 0) {
-            traction = 0.036 * slope;
-          } else {
-            traction = 0.040 * slope;
-          }
+        if ((isHolding || gameState === S_ATTRACT) && Math.abs(ch.getSurfaceY(core.x, phase + 1) - surfY) > 0.05) {
+          traction = -TRACT * slope;
         }
 
         let curVx = (core.x - core.px) + slopeForce + traction;
         let curVy = 0;
 
-        curVx *= 0.988;
+        curVx *= traction !== 0 ? HOLD_DRAG : 0.988;
         if (curVy < -0.38 && !inCatapult) curVy = -0.38;
 
         core.px = core.x - curVx;
