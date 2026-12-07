@@ -1,0 +1,1298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>Phase Forge</title>
+  <script type="application/json" id="capture-plan">
+  [
+    {"action":"click","selector":"canvas","label":"Start"},
+    {"action":"down","selector":"canvas","label":"Sweep Wave"},
+    {"action":"up","selector":"canvas","label":"Lock Ramp"},
+    {"action":"click","selector":"canvas","label":"Phase Burst"}
+  ]
+  </script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: #04060a; color: #d0e8ff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+      user-select: none; -webkit-user-select: none;
+      touch-action: none;
+    }
+    #game-canvas {
+      display: block; width: 100vw; height: 100vh;
+      touch-action: none; outline: none;
+    }
+    #hud {
+      position: absolute; top: 0; left: 0; width: 100%;
+      pointer-events: none; padding: 10px 16px;
+      display: flex; justify-content: space-between; align-items: flex-start;
+      text-shadow: 0 2px 8px rgba(0,0,0,0.9);
+      z-index: 10;
+    }
+    .hud-col { display: flex; flex-direction: column; gap: 3px; }
+    #title {
+      font-size: 18px; font-weight: 800; letter-spacing: 1.5px;
+      color: #00f0ff;
+    }
+    #score {
+      font-size: 12px; font-weight: 700; letter-spacing: 1px;
+      color: #8bb0d4;
+    }
+    #status-wrap {
+      text-align: center; max-width: 50%;
+    }
+    #status {
+      font-size: 13.5px; font-weight: 700; letter-spacing: 0.8px;
+      color: #ffffff; background: rgba(0, 24, 48, 0.85);
+      padding: 5px 14px; border-radius: 4px;
+      border: 1px solid rgba(0, 240, 255, 0.4);
+      display: inline-block; white-space: nowrap;
+    }
+    #hint {
+      font-size: 10.5px; letter-spacing: 0.6px; color: #628cac;
+      margin-top: 3px; font-weight: 600;
+    }
+    #metrics {
+      text-align: right; font-size: 12px; font-weight: 600;
+      color: #799ab8; font-variant-numeric: tabular-nums;
+    }
+    #phase-gauge {
+      color: #ffaa00; font-weight: 700; font-size: 13px;
+    }
+    @media (max-width: 600px) {
+      #hud {
+        padding: 8px 10px;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        grid-template-rows: auto auto;
+        row-gap: 6px;
+      }
+      .hud-col:nth-child(1) { grid-column: 1; grid-row: 1; }
+      .hud-col:nth-child(3) { grid-column: 2; grid-row: 1; text-align: right; }
+      #status-wrap { grid-column: 1 / span 2; grid-row: 2; max-width: 100%; text-align: center; }
+      #title { font-size: 15px; }
+      #status { font-size: 12px; padding: 4px 10px; }
+      #hint { font-size: 10px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * { animation: none !important; transition: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <div class="hud-col">
+      <div id="title">PHASE FORGE</div>
+      <div id="score">CHAMBER 01 / 05</div>
+    </div>
+    <div id="status-wrap" class="hud-col">
+      <div id="status">TAP OR SPACE</div>
+      <div id="hint">HOLD: SWEEP RAMP · TAP: 90° BURST</div>
+    </div>
+    <div id="metrics" class="hud-col">
+      <div id="phase-gauge">PHASE: 000°</div>
+      <div id="best-score">BEST: 0.0s</div>
+    </div>
+  </div>
+
+  <canvas id="game-canvas"></canvas>
+
+  <script>
+  (function() {
+    'use strict';
+
+    window.addEventListener('contextmenu', function(e) { e.preventDefault(); });
+
+    const canvas = document.getElementById('game-canvas');
+    const ctx = canvas.getContext('2d');
+
+    const GW = 160;
+    const GH = 90;
+    let scale = 1;
+    let offsetX = 0;
+    let offsetY = 0;
+    let isPortrait = false;
+    let camX = 20;
+    let camY = 45;
+
+    function resize() {
+      const dpr = window.devicePixelRatio || 1;
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+      canvas.style.width = w + 'px';
+      canvas.style.height = h + 'px';
+
+      const aspect = w / h;
+      isPortrait = (aspect < 1.15);
+
+      if (isPortrait) {
+        // Mobile portrait: frame around active zone with ~75 units visible width
+        const visW = 75;
+        scale = (w / visW) * dpr;
+      } else {
+        // Desktop / Landscape: cinematic chamber overview
+        const chamberAspect = GW / GH;
+        let fitW = w;
+        let fitH = w / chamberAspect;
+        if (fitH > h) {
+          fitH = h;
+          fitW = h * chamberAspect;
+        }
+        scale = (fitW / GW) * dpr;
+        offsetX = Math.floor((canvas.width - GW * scale) / 2);
+        offsetY = Math.floor((canvas.height - GH * scale) / 2);
+      }
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    const hudScore = document.getElementById('score');
+    const hudStatus = document.getElementById('status');
+    const hudHint = document.getElementById('hint');
+    const hudPhase = document.getElementById('phase-gauge');
+    const hudBest = document.getElementById('best-score');
+
+    let bestTime = 0;
+    try {
+      bestTime = parseFloat(localStorage.getItem('phaseforge_best') || '0');
+      if (bestTime > 0) hudBest.textContent = 'BEST: ' + bestTime.toFixed(1) + 's';
+      else hudBest.textContent = 'BEST: NONE';
+    } catch (e) {
+      hudBest.textContent = 'BEST: NONE';
+    }
+
+    // WebAudio Synthesizer Engine
+    let actx = null;
+    let masterGain = null;
+    let sweepOsc = null;
+    let sweepGain = null;
+    let droneOsc1 = null;
+    let droneOsc2 = null;
+    let droneGain = null;
+    let rollOsc = null;
+    let rollGain = null;
+
+    function initAudio() {
+      if (actx) {
+        if (actx.state === 'suspended') actx.resume();
+        return;
+      }
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        actx = new AC();
+
+        masterGain = actx.createGain();
+        masterGain.gain.setValueAtTime(0.18, actx.currentTime);
+
+        const comp = actx.createDynamicsCompressor();
+        comp.threshold.setValueAtTime(-6, actx.currentTime);
+        comp.knee.setValueAtTime(10, actx.currentTime);
+        comp.ratio.setValueAtTime(12, actx.currentTime);
+        comp.attack.setValueAtTime(0.003, actx.currentTime);
+        comp.release.setValueAtTime(0.15, actx.currentTime);
+
+        masterGain.connect(comp);
+        comp.connect(actx.destination);
+
+        // Sweep carrier oscillator
+        sweepOsc = actx.createOscillator();
+        sweepOsc.type = 'triangle';
+        sweepOsc.frequency.setValueAtTime(220, actx.currentTime);
+        sweepGain = actx.createGain();
+        sweepGain.gain.setValueAtTime(0, actx.currentTime);
+        sweepOsc.connect(sweepGain);
+        sweepGain.connect(masterGain);
+        sweepOsc.start();
+
+        // Dual detuned acoustic ambient drone
+        droneOsc1 = actx.createOscillator();
+        droneOsc2 = actx.createOscillator();
+        droneOsc1.type = 'sine';
+        droneOsc2.type = 'sine';
+        droneOsc1.frequency.setValueAtTime(110, actx.currentTime);
+        droneOsc2.frequency.setValueAtTime(110.8, actx.currentTime);
+        droneGain = actx.createGain();
+        droneGain.gain.setValueAtTime(0.03, actx.currentTime);
+        droneOsc1.connect(droneGain);
+        droneOsc2.connect(droneGain);
+        droneGain.connect(masterGain);
+        droneOsc1.start();
+        droneOsc2.start();
+
+        // Rolling purr
+        rollOsc = actx.createOscillator();
+        rollOsc.type = 'sine';
+        rollOsc.frequency.setValueAtTime(80, actx.currentTime);
+        rollGain = actx.createGain();
+        rollGain.gain.setValueAtTime(0, actx.currentTime);
+        rollOsc.connect(rollGain);
+        rollGain.connect(masterGain);
+        rollOsc.start();
+      } catch (err) {}
+    }
+
+    function soundBurst() {
+      if (!actx) return;
+      const now = actx.currentTime;
+      const osc = actx.createOscillator();
+      const g = actx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(780, now);
+      osc.frequency.exponentialRampToValueAtTime(130, now + 0.12);
+      g.gain.setValueAtTime(0.30, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+      osc.connect(g);
+      g.connect(masterGain);
+      osc.start(now);
+      osc.stop(now + 0.13);
+    }
+
+    function soundLock() {
+      if (!actx) return;
+      const now = actx.currentTime;
+      const osc = actx.createOscillator();
+      const g = actx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(320, now);
+      osc.frequency.exponentialRampToValueAtTime(440, now + 0.05);
+      g.gain.setValueAtTime(0.16, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+      osc.connect(g);
+      g.connect(masterGain);
+      osc.start(now);
+      osc.stop(now + 0.07);
+    }
+
+    function soundCatapult() {
+      if (!actx) return;
+      const now = actx.currentTime;
+      [220, 277.18, 329.63, 440, 554.37].forEach((f, i) => {
+        const osc = actx.createOscillator();
+        const g = actx.createGain();
+        osc.type = 'sine';
+        const t = now + i * 0.035;
+        osc.frequency.setValueAtTime(f, t);
+        g.gain.setValueAtTime(0, t);
+        g.gain.linearRampToValueAtTime(0.20, t + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
+        osc.connect(g);
+        g.connect(masterGain);
+        osc.start(t);
+        osc.stop(t + 0.38);
+      });
+    }
+
+    function soundChamberClear() {
+      if (!actx) return;
+      const now = actx.currentTime;
+      [369.99, 440, 554.37, 659.25, 739.99].forEach((f, i) => {
+        const osc = actx.createOscillator();
+        const g = actx.createGain();
+        osc.type = 'sine';
+        const t = now + i * 0.045;
+        osc.frequency.setValueAtTime(f, t);
+        g.gain.setValueAtTime(0, t);
+        g.gain.linearRampToValueAtTime(0.22, t + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.6);
+        osc.connect(g);
+        g.connect(masterGain);
+        osc.start(t);
+        osc.stop(t + 0.65);
+      });
+    }
+
+    function soundFall() {
+      if (!actx) return;
+      const now = actx.currentTime;
+      const osc = actx.createOscillator();
+      const g = actx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(160, now);
+      osc.frequency.exponentialRampToValueAtTime(45, now + 0.35);
+      g.gain.setValueAtTime(0.24, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+      osc.connect(g);
+      g.connect(masterGain);
+      osc.start(now);
+      osc.stop(now + 0.36);
+    }
+
+    // FDTD Wave Fields (160x90 grid)
+    const u = new Float32Array(GW * GH);
+    const uPrev = new Float32Array(GW * GH);
+    const uNext = new Float32Array(GW * GH);
+    const solidField = new Float32Array(GW * GH);
+
+    const offCanvas = document.createElement('canvas');
+    offCanvas.width = GW;
+    offCanvas.height = GH;
+    const offCtx = offCanvas.getContext('2d');
+    const offImg = offCtx.createImageData(GW, GH);
+    const offData = offImg.data;
+
+    const S_ATTRACT = 0;
+    const S_PLAY = 1;
+    const S_FALLEN = 2;
+    const S_CLEAR = 3;
+    const S_VICTORY = 4;
+
+    let gameState = S_ATTRACT;
+    let chamberIdx = 0;
+    let totalGameTime = 0;
+    let phase = 0;
+    let isHolding = false;
+    let pressStartTime = 0;
+    let fallGuardTimer = 0;
+    let hitStop = 0;
+    let screenShake = 0;
+    let flashIntensity = 0;
+
+    const core = {
+      x: 12,
+      y: 45,
+      px: 11.9,
+      py: 45,
+      r: 1.6,
+      angle: 0,
+      grounded: false,
+      dead: false,
+      launched: false
+    };
+
+    const particles = [];
+    function spawnParticle(x, y, vx, vy, color, life, size) {
+      if (particles.length > 250) particles.shift();
+      particles.push({ x, y, vx, vy, color, life, maxLife: life, size });
+    }
+
+    const shockwaves = [];
+    function spawnShockwave(x, y, maxR, color, speed) {
+      shockwaves.push({ x, y, r: 1, maxR, color, speed });
+    }
+
+    // 5 Chambers with distinct geometry, gameplay depth, and zero hold-to-win exploits
+    const CHAMBERS = [
+      {
+        name: "01: Standing Wave",
+        hint: "TAP 90° BURST TO RIDE CREST OVER SPIKES",
+        e1: { x: 26, y: 52 },
+        e2: { x: 134, y: 52 },
+        start: { x: 12, y: 45 },
+        goal: { x: 140, y: 50 },
+        hasCatapult: false,
+        k: 0.16,
+        amp: 5.5,
+        getSurfaceY: function(x, p) {
+          if (x <= 26) return 47 + (x - 12) * (5 / 14);
+          if (x >= 134) return 52;
+          const blendIn = Math.min(1, Math.max(0, (x - 26) / 10));
+          const blendOut = Math.min(1, Math.max(0, (134 - x) / 10));
+          const blend = Math.min(blendIn, blendOut);
+          const wave = Math.cos(this.k * (x - 26) - p);
+          return 52 - wave * (this.amp * blend);
+        },
+        dampeners: [
+          { x1: 52, y1: 53.5, x2: 94, y2: 70, spike: true }
+        ]
+      },
+      {
+        name: "02: Resonant Lift",
+        hint: "PUMP INCLINE · DUCK OVERHEAD BARRIER",
+        e1: { x: 24, y: 66 },
+        e2: { x: 136, y: 26 },
+        start: { x: 12, y: 61 },
+        goal: { x: 140, y: 30 },
+        hasCatapult: false,
+        k: 0.17,
+        amp: 5.8,
+        getSurfaceY: function(x, p) {
+          if (x <= 24) return 62 + (x - 12) * (4 / 12);
+          if (x >= 134) return 32;
+          const progress = (x - 24) / 110;
+          const incline = 66 - progress * 34;
+          const blendIn = Math.min(1, Math.max(0, (x - 24) / 10));
+          const blendOut = Math.min(1, Math.max(0, (134 - x) / 10));
+          const blend = Math.min(blendIn, blendOut);
+          const wave = Math.cos(this.k * (x - 24) - p);
+          return incline - wave * (this.amp * blend);
+        },
+        dampeners: [
+          { x1: 68, y1: 10, x2: 86, y2: 48 }
+        ]
+      },
+      {
+        name: "03: Phase Inversion",
+        hint: "TAP 90° BURST TO DUCK DUAL MONOLITHS",
+        e1: { x: 24, y: 44 },
+        e2: { x: 136, y: 44 },
+        start: { x: 12, y: 38 },
+        goal: { x: 140, y: 42 },
+        hasCatapult: false,
+        k: 0.16,
+        amp: 6.2,
+        getSurfaceY: function(x, p) {
+          if (x <= 24) return 39 + (x - 12) * (5 / 12);
+          if (x >= 134) return 44;
+          const blendIn = Math.min(1, Math.max(0, (x - 24) / 8));
+          const blendOut = Math.min(1, Math.max(0, (134 - x) / 8));
+          const blend = Math.min(blendIn, blendOut);
+          const wave = Math.cos(this.k * (x - 24) - p);
+          return 46 - wave * (this.amp * blend);
+        },
+        dampeners: [
+          { x1: 54, y1: 10, x2: 74, y2: 43 },
+          { x1: 94, y1: 10, x2: 114, y2: 43 }
+        ]
+      },
+      {
+        name: "04: Acoustic Catapult",
+        hint: "RUSH SPEED CHUTE · SCOOP AT BOWL TO LAUNCH",
+        e1: { x: 42, y: 70 },
+        e2: { x: 138, y: 32 },
+        start: { x: 12, y: 30 },
+        goal: { x: 118, y: 46 },
+        hasCatapult: true,
+        catapultZone: { x1: 38, x2: 52, y1: 60, y2: 74 },
+        k: 0.18,
+        amp: 6.0,
+        getSurfaceY: function(x, p) {
+          if (x <= 20) return 32;
+          if (x <= 40) return 32 + (x - 20) * 1.8;
+          if (x >= 95) return 48;
+          const blend = Math.max(0, 1 - Math.abs(x - 48) / 14);
+          const wave = Math.cos(this.k * (x - 40) - p);
+          return 70 - wave * (this.amp * blend);
+        },
+        dampeners: [
+          { x1: 54, y1: 76, x2: 110, y2: 88, spike: true }
+        ]
+      },
+      {
+        name: "05: Harmonic Crucible",
+        hint: "DUCK THE MONOLITH · SCOOP OVER THE VOID",
+        e1: { x: 22, y: 60 },
+        e2: { x: 140, y: 26 },
+        start: { x: 12, y: 55 },
+        goal: { x: 138, y: 26 },
+        hasCatapult: true,
+        catapultZone: { x1: 78, x2: 92, y1: 36, y2: 50 },
+        k: 0.17,
+        amp: 6.2,
+        getSurfaceY: function(x, p) {
+          if (x <= 22) return 57 + (x - 12) * 0.25;
+          if (x >= 126) return 28;
+          const progress = (x - 22) / 104;
+          const incline = 60 - progress * 32;
+          const blendIn = Math.min(1, Math.max(0, (x - 22) / 8));
+          const blendOut = Math.min(1, Math.max(0, (126 - x) / 8));
+          const blend = Math.min(blendIn, blendOut);
+          const wave = Math.cos(this.k * (x - 22) - p);
+          return incline - wave * (this.amp * blend);
+        },
+        dampeners: [
+          { x1: 48, y1: 10, x2: 68, y2: 44 },
+          { x1: 94, y1: 68, x2: 126, y2: 88, spike: true }
+        ]
+      }
+    ];
+
+    function loadChamber(idx) {
+      chamberIdx = idx % CHAMBERS.length;
+      const ch = CHAMBERS[chamberIdx];
+      hudScore.textContent = 'CHAMBER 0' + (chamberIdx + 1) + ' / 05';
+      hudHint.textContent = ch.hint;
+      if (gameState === S_ATTRACT) {
+        hudStatus.textContent = 'TAP OR SPACE';
+      } else {
+        hudStatus.textContent = ch.name.toUpperCase();
+      }
+
+      resetCoreToStart();
+      u.fill(0);
+      uPrev.fill(0);
+      uNext.fill(0);
+      phase = 0;
+      camX = ch.start.x + 20;
+      camY = ch.start.y;
+    }
+
+    function resetCoreToStart() {
+      const ch = CHAMBERS[chamberIdx];
+      core.x = ch.start.x;
+      core.y = ch.start.y;
+      core.px = ch.start.x - 0.08;
+      core.py = ch.start.y;
+      core.angle = 0;
+      core.grounded = false;
+      core.dead = false;
+      core.launched = false;
+    }
+
+    // Marching Squares Contour Table
+    const MS_EDGES = [
+      [], [[3, 0]], [[0, 1]], [[3, 1]], [[1, 2]], [[3, 0], [1, 2]], [[0, 2]], [[3, 2]],
+      [[2, 3]], [[2, 0]], [[0, 1], [2, 3]], [[2, 1]], [[1, 3]], [[1, 0]], [[0, 3]], []
+    ];
+
+    function getEdgePoint(edge, x, y, v0, v1, v2, v3, T) {
+      let t = 0.5;
+      if (edge === 0) {
+        if (v1 !== v0) t = (T - v0) / (v1 - v0);
+        return { x: x + Math.max(0, Math.min(1, t)), y: y };
+      } else if (edge === 1) {
+        if (v2 !== v1) t = (T - v1) / (v2 - v1);
+        return { x: x + 1, y: y + Math.max(0, Math.min(1, t)) };
+      } else if (edge === 2) {
+        if (v2 !== v3) t = (T - v3) / (v2 - v3);
+        return { x: x + Math.max(0, Math.min(1, t)), y: y + 1 };
+      } else {
+        if (v3 !== v0) t = (T - v0) / (v3 - v0);
+        return { x: x, y: y + Math.max(0, Math.min(1, t)) };
+      }
+    }
+
+    function computeAcousticField() {
+      const ch = CHAMBERS[chamberIdx];
+      solidField.fill(0);
+
+      for (let x = 6; x < GW - 6; x++) {
+        let surfY = 999;
+        if (ch.hasCatapult && x > 54 && x < 95) {
+          surfY = 999;
+        } else {
+          surfY = ch.getSurfaceY(x, phase);
+        }
+
+        if (surfY < GH) {
+          const topY = Math.max(0, Math.floor(surfY));
+          const botY = Math.min(GH - 1, Math.floor(surfY + 7));
+          for (let y = topY; y <= botY; y++) {
+            solidField[y * GW + x] = 1.0;
+          }
+        }
+      }
+
+      // Bedrock anchor platforms
+      for (let y = 47; y <= 62; y++) {
+        for (let x = 6; x <= 22; x++) solidField[y * GW + x] = 1.0;
+      }
+      for (let y = 32; y <= 55; y++) {
+        for (let x = 134; x <= 154; x++) solidField[y * GW + x] = 1.0;
+      }
+    }
+
+    function stepFDTD(ticks) {
+      const ch = CHAMBERS[chamberIdx];
+      const e1 = ch.e1;
+      const e2 = ch.e2;
+
+      // Dual harmonic acoustic excitation
+      const drv1 = Math.sin(ticks * 0.32) * 2.2 + Math.sin(ticks * 0.64) * 0.6;
+      const drv2 = Math.sin(ticks * 0.32 + phase) * 2.2 + Math.sin(ticks * 0.64 + phase * 2) * 0.6;
+      u[e1.y * GW + e1.x] = drv1;
+      u[e2.y * GW + e2.x] = drv2;
+
+      const cSq = 0.33;
+      const damp = 0.984;
+
+      for (let y = 1; y < GH - 1; y++) {
+        const row = y * GW;
+        for (let x = 1; x < GW - 1; x++) {
+          const idx = row + x;
+          if (solidField[idx] > 0.8) {
+            uNext[idx] = 0;
+            continue;
+          }
+          const lap = u[idx - 1] + u[idx + 1] + u[idx - GW] + u[idx + GW] - 4 * u[idx];
+          uNext[idx] = (2 * u[idx] - uPrev[idx] + cSq * lap) * damp;
+        }
+      }
+
+      uPrev.set(u);
+      u.set(uNext);
+    }
+
+    function stepPhysics() {
+      // Root fix for Chamber Skipping: physics must only advance when active play
+      if (core.dead || gameState !== S_PLAY && gameState !== S_ATTRACT) return;
+
+      const ch = CHAMBERS[chamberIdx];
+
+      if (gameState === S_ATTRACT) {
+        phase += 0.024;
+        core.x = ch.start.x;
+        core.y = ch.start.y;
+        core.px = ch.start.x;
+        core.py = ch.start.y;
+        core.angle += 0.02;
+        const deg = Math.floor(((phase % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2)) * 180 / Math.PI);
+        hudPhase.textContent = 'PHASE: ' + (deg < 100 ? (deg < 10 ? '00' : '0') : '') + deg + '°';
+        return;
+      }
+
+      if (isHolding) {
+        phase += (2.0944 / 60);
+      }
+
+      const deg = Math.floor(((phase % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2)) * 180 / Math.PI);
+      hudPhase.textContent = 'PHASE: ' + (deg < 100 ? (deg < 10 ? '00' : '0') : '') + deg + '°';
+
+      if (sweepGain && actx) {
+        if (isHolding || gameState === S_ATTRACT) {
+          sweepGain.gain.setTargetAtTime(0.08, actx.currentTime, 0.02);
+          sweepOsc.frequency.setTargetAtTime(220 + deg * 0.85, actx.currentTime, 0.02);
+        } else {
+          sweepGain.gain.setTargetAtTime(0, actx.currentTime, 0.04);
+        }
+      }
+
+      const grav = 0.042;
+      let vx = (core.x - core.px) * 0.994;
+      let vy = (core.y - core.py) * 0.994 + grav;
+
+      core.px = core.x;
+      core.py = core.y;
+      core.x += vx;
+      core.y += vy;
+      core.grounded = false;
+
+      if (core.x < 8) {
+        core.x = 8;
+        if (core.px < 8) core.px = 8;
+      }
+
+      const surfY = ch.getSurfaceY(core.x, phase);
+      const targetY = surfY - core.r;
+
+      let inCatapult = false;
+      if (ch.hasCatapult && ch.catapultZone) {
+        const cz = ch.catapultZone;
+        if (core.x >= cz.x1 && core.x <= cz.x2 && core.y >= cz.y1 && core.y <= cz.y2) {
+          inCatapult = true;
+        }
+      }
+
+      // Ballistic Catapult Scoop Launch: requires forward speed and upward ramp
+      if (inCatapult && !core.launched && vx > 0.16) {
+        const dx = 0.5;
+        const dy = ch.getSurfaceY(core.x + dx, phase) - ch.getSurfaceY(core.x - dx, phase);
+        const scoopSlope = dy / (2 * dx);
+        if (isHolding && scoopSlope < -0.05) {
+          core.launched = true;
+          const launchVx = 1.38;
+          const launchVy = -1.48;
+          core.px = core.x - launchVx;
+          core.py = core.y - launchVy;
+          screenShake = prefersReducedMotion ? 2 : 12;
+          hitStop = 4;
+          soundCatapult();
+          spawnShockwave(core.x, core.y, 20, '#00f0ff', 0.85);
+          for (let k = 0; k < 22; k++) {
+            spawnParticle(core.x, core.y, (Math.random() - 0.5) * 1.8, (Math.random() - 0.8) * 1.8, '#00ffff', 32, 2.5);
+          }
+        }
+      } else if (core.y >= targetY && (!ch.hasCatapult || core.x <= (ch.catapultZone ? ch.catapultZone.x2 + 4 : 56) || core.x >= 95)) {
+        core.y = targetY;
+        core.grounded = true;
+
+        const dx = 0.5;
+        const dy = ch.getSurfaceY(core.x + dx, phase) - ch.getSurfaceY(core.x - dx, phase);
+        const slope = dy / (2 * dx);
+
+        // Natural tangential gravity along slope:
+        const slopeForce = slope * grav;
+
+        // Wave surfing acoustic traction:
+        // Downward slopes reward holding with kinetic acceleration;
+        // Uphill wave slopes brake mistimed holding!
+        let traction = 0;
+        if (isHolding || gameState === S_ATTRACT) {
+          if (slope > 0) {
+            traction = 0.036 * slope;
+          } else {
+            traction = 0.040 * slope;
+          }
+        }
+
+        let curVx = (core.x - core.px) + slopeForce + traction;
+        let curVy = 0;
+
+        curVx *= 0.988;
+        if (curVy < -0.38 && !inCatapult) curVy = -0.38;
+
+        core.px = core.x - curVx;
+        core.py = core.y - curVy;
+      }
+
+      const rollDist = core.x - core.px;
+      core.angle += rollDist / core.r;
+
+      if (rollGain && actx) {
+        const speed = Math.hypot(core.x - core.px, core.y - core.py);
+        if (core.grounded && speed > 0.04) {
+          rollGain.gain.setTargetAtTime(0.04, actx.currentTime, 0.05);
+          rollOsc.frequency.setTargetAtTime(60 + speed * 180, actx.currentTime, 0.05);
+        } else {
+          rollGain.gain.setTargetAtTime(0, actx.currentTime, 0.08);
+        }
+      }
+
+      if (Math.random() < 0.45 && core.grounded) {
+        spawnParticle(core.x, core.y + core.r * 0.8, (Math.random() - 0.5) * 0.3, -Math.random() * 0.2, '#00ffff', 18, 1.2);
+      }
+
+      // Check collision with dampeners & hazards
+      for (let d = 0; d < ch.dampeners.length; d++) {
+        const dm = ch.dampeners[d];
+        if (core.x >= dm.x1 - 1 && core.x <= dm.x2 + 1 && core.y >= dm.y1 - 1 && core.y <= dm.y2 + 1) {
+          triggerFall(dm.spike ? "ANTI-PHASE SPIKE CONTACT" : "DAMPENING FIELD COLLAPSE");
+          return;
+        }
+      }
+
+      if (core.y > GH + 6) {
+        triggerFall("RESONANCE MATRIX VOID FALL");
+        return;
+      }
+
+      // Goal detection
+      const dGoal = Math.hypot(core.x - ch.goal.x, core.y - ch.goal.y);
+      if (dGoal < 5.0 || core.x >= ch.goal.x - 1) {
+        triggerGoal();
+      }
+    }
+
+    function triggerFall(reason) {
+      if (core.dead || gameState !== S_PLAY && gameState !== S_ATTRACT) return;
+      core.dead = true;
+      screenShake = prefersReducedMotion ? 2 : 10;
+      soundFall();
+
+      for (let i = 0; i < 28; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const spd = 0.4 + Math.random() * 1.4;
+        spawnParticle(core.x, core.y, Math.cos(ang) * spd, Math.sin(ang) * spd, '#ff3366', 35, 2.2);
+      }
+
+      if (gameState === S_ATTRACT) {
+        setTimeout(resetCoreToStart, 600);
+      } else {
+        gameState = S_FALLEN;
+        fallGuardTimer = performance.now() + 400;
+        hudStatus.textContent = 'ALMOST THERE · TAP TO RETRY';
+        hudHint.textContent = reason;
+      }
+    }
+
+    function triggerGoal() {
+      // Progression Latch: must be in S_PLAY to trigger goal clear
+      if (gameState !== S_PLAY && gameState !== S_ATTRACT) return;
+
+      screenShake = prefersReducedMotion ? 1 : 6;
+      soundChamberClear();
+      spawnShockwave(core.x, core.y, 22, '#ffea00', 0.9);
+
+      for (let i = 0; i < 35; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const spd = 0.5 + Math.random() * 1.8;
+        spawnParticle(core.x, core.y, Math.cos(ang) * spd, Math.sin(ang) * spd, '#ffea00', 40, 2.5);
+      }
+
+      if (gameState === S_ATTRACT) {
+        resetCoreToStart();
+      } else {
+        if (chamberIdx < CHAMBERS.length - 1) {
+          gameState = S_CLEAR;
+          hudStatus.textContent = 'CHAMBER CLEAR';
+          hudHint.textContent = 'RESONANCE HARMONIZED';
+          setTimeout(function() {
+            if (gameState === S_CLEAR) {
+              loadChamber(chamberIdx + 1);
+              gameState = S_PLAY;
+            }
+          }, 700);
+        } else {
+          gameState = S_VICTORY;
+          hudScore.textContent = 'HARMONIC EQUILIBRIUM ACHIEVED';
+          hudStatus.textContent = 'CRUCIBLE MASTERED · TAP TO RESTART';
+          hudHint.textContent = 'TOTAL TIME: ' + totalGameTime.toFixed(1) + 's';
+
+          if (bestTime === 0 || totalGameTime < bestTime) {
+            bestTime = totalGameTime;
+            try { localStorage.setItem('phaseforge_best', bestTime.toString()); } catch(e){}
+            hudBest.textContent = 'BEST: ' + bestTime.toFixed(1) + 's';
+          }
+        }
+      }
+    }
+
+    function onInputDown() {
+      initAudio();
+
+      if (gameState === S_ATTRACT) {
+        gameState = S_PLAY;
+        totalGameTime = 0;
+        loadChamber(0);
+        isHolding = true;
+        pressStartTime = performance.now();
+        return;
+      }
+
+      if (gameState === S_FALLEN) {
+        if (performance.now() > fallGuardTimer) {
+          gameState = S_PLAY;
+          resetCoreToStart();
+          hudStatus.textContent = CHAMBERS[chamberIdx].name.toUpperCase();
+          hudHint.textContent = CHAMBERS[chamberIdx].hint;
+          isHolding = true;
+          pressStartTime = performance.now();
+        }
+        return;
+      }
+
+      if (gameState === S_VICTORY) {
+        gameState = S_PLAY;
+        totalGameTime = 0;
+        loadChamber(0);
+        isHolding = true;
+        pressStartTime = performance.now();
+        return;
+      }
+
+      if (gameState === S_PLAY) {
+        isHolding = true;
+        pressStartTime = performance.now();
+      }
+    }
+
+    function onInputUp() {
+      if (!isHolding) return;
+      isHolding = false;
+
+      if (gameState !== S_PLAY) return;
+
+      const duration = performance.now() - pressStartTime;
+      if (duration < 220) {
+        // Tap: 90° Phase Burst
+        phase += Math.PI * 0.5;
+        soundBurst();
+        flashIntensity = prefersReducedMotion ? 0 : 0.45;
+        screenShake = prefersReducedMotion ? 1 : 4;
+        const ch = CHAMBERS[chamberIdx];
+        spawnShockwave(ch.e2.x, ch.e2.y, 16, '#ffaa00', 1.0);
+        for (let i = 0; i < 14; i++) {
+          const a = Math.random() * Math.PI * 2;
+          spawnParticle(ch.e2.x, ch.e2.y, Math.cos(a) * 1.2, Math.sin(a) * 1.2, '#ffaa00', 20, 2.0);
+        }
+      } else {
+        // Hold release: Lock Bridge
+        soundLock();
+      }
+    }
+
+    // Single Control input binding strictly on window
+    window.addEventListener('keydown', function(e) {
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (!e.repeat) onInputDown();
+      }
+    });
+
+    window.addEventListener('keyup', function(e) {
+      if (e.code === 'Space') {
+        e.preventDefault();
+        onInputUp();
+      }
+    });
+
+    window.addEventListener('pointerdown', function(e) {
+      e.preventDefault();
+      onInputDown();
+    });
+
+    window.addEventListener('pointerup', function(e) {
+      onInputUp();
+    });
+
+    window.addEventListener('pointercancel', function(e) {
+      onInputUp();
+    });
+
+    // Window blur & hidden tab safety
+    let isHidden = false;
+    window.addEventListener('blur', function() {
+      if (isHolding) onInputUp();
+    });
+
+    document.addEventListener('visibilitychange', function() {
+      if (document.hidden) {
+        isHidden = true;
+        if (isHolding) onInputUp();
+        if (actx && actx.state === 'running') actx.suspend();
+      } else {
+        isHidden = false;
+        lastTime = performance.now();
+        if (actx && actx.state === 'suspended') actx.resume();
+      }
+    });
+
+    function render(ticks) {
+      let sx = 0, sy = 0;
+      if (screenShake > 0.05 && !prefersReducedMotion) {
+        sx = (Math.random() - 0.5) * screenShake * 0.6;
+        sy = (Math.random() - 0.5) * screenShake * 0.6;
+        screenShake *= 0.88;
+      } else {
+        screenShake = 0;
+      }
+
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = '#04060a';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      if (isPortrait) {
+        // Smoothly lerp camera towards core position
+        const targetCamX = Math.max(38, Math.min(GW - 38, core.x + 12));
+        const targetCamY = Math.max(35, Math.min(GH - 35, core.y));
+        camX += (targetCamX - camX) * 0.12;
+        camY += (targetCamY - camY) * 0.12;
+
+        const curOffsetX = Math.floor(canvas.width / 2 - camX * scale);
+        const curOffsetY = Math.floor(canvas.height / 2 - camY * scale);
+        ctx.translate(curOffsetX + sx * scale, curOffsetY + sy * scale);
+      } else {
+        ctx.translate(offsetX + sx * scale, offsetY + sy * scale);
+      }
+
+      ctx.scale(scale, scale);
+
+      ctx.beginPath();
+      ctx.rect(0, 0, GW, GH);
+      ctx.clip();
+
+      const bgGrad = ctx.createRadialGradient(GW / 2, GH / 2, 10, GW / 2, GH / 2, 95);
+      bgGrad.addColorStop(0, '#091424');
+      bgGrad.addColorStop(1, '#030509');
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, GW, GH);
+
+      // Acoustic field coordinate grid
+      ctx.strokeStyle = 'rgba(0, 220, 255, 0.07)';
+      ctx.lineWidth = 0.5;
+      for (let x = 10; x < GW; x += 10) {
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, GH); ctx.stroke();
+      }
+      for (let y = 10; y < GH; y += 10) {
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(GW, y); ctx.stroke();
+      }
+
+      // Composite FDTD acoustic wave pressure offscreen
+      for (let y = 0; y < GH; y++) {
+        const row = y * GW;
+        for (let x = 0; x < GW; x++) {
+          const idx = row + x;
+          const pxIdx = idx * 4;
+          const val = u[idx];
+          const solid = solidField[idx];
+
+          if (solid >= 1.0) {
+            offData[pxIdx] = 10;
+            offData[pxIdx + 1] = 68;
+            offData[pxIdx + 2] = 115;
+            offData[pxIdx + 3] = 235;
+          } else {
+            const ripple = Math.abs(val) * 120;
+            const pos = Math.max(0, val) * 140;
+            const neg = Math.max(0, -val) * 140;
+            offData[pxIdx] = Math.min(255, Math.floor(neg * 1.1 + ripple * 0.3));
+            offData[pxIdx + 1] = Math.min(255, Math.floor(ripple * 0.8 + pos * 0.5));
+            offData[pxIdx + 2] = Math.min(255, Math.floor(pos * 1.3 + ripple * 0.5));
+            offData[pxIdx + 3] = Math.min(255, Math.floor(ripple * 0.9 + 18));
+          }
+        }
+      }
+      offCtx.putImageData(offImg, 0, 0);
+
+      ctx.globalAlpha = 0.88;
+      ctx.drawImage(offCanvas, 0, 0, GW, GH);
+      ctx.globalAlpha = 1.0;
+
+      const ch = CHAMBERS[chamberIdx];
+
+      // Dampeners & Hazards rendering
+      for (let d = 0; d < ch.dampeners.length; d++) {
+        const dm = ch.dampeners[d];
+        const dw = dm.x2 - dm.x1;
+        const dh = dm.y2 - dm.y1;
+
+        if (dm.spike) {
+          ctx.fillStyle = '#ff1a3c';
+          const toothCount = Math.floor(dw / 3);
+          for (let k = 0; k < toothCount; k++) {
+            const tx = dm.x1 + k * 3;
+            ctx.beginPath();
+            ctx.moveTo(tx, dm.y2);
+            ctx.lineTo(tx + 1.5, dm.y1);
+            ctx.lineTo(tx + 3, dm.y2);
+            ctx.fill();
+          }
+        } else {
+          ctx.fillStyle = '#140c18';
+          ctx.fillRect(dm.x1, dm.y1, dw, dh);
+          ctx.strokeStyle = '#ff3366';
+          ctx.lineWidth = 0.8;
+          ctx.strokeRect(dm.x1, dm.y1, dw, dh);
+
+          ctx.strokeStyle = 'rgba(255, 51, 102, 0.25)';
+          ctx.lineWidth = 0.6;
+          for (let s = dm.x1; s < dm.x2 + dh; s += 4) {
+            ctx.beginPath();
+            ctx.moveTo(s, dm.y1);
+            ctx.lineTo(s - dh, dm.y2);
+            ctx.stroke();
+          }
+        }
+      }
+
+      // Marching Squares solid crystal bridges
+      const T = 0.5;
+      ctx.strokeStyle = '#00ffff';
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      for (let cy = 0; cy < GH - 1; cy++) {
+        for (let cx = 0; cx < GW - 1; cx++) {
+          const v0 = solidField[cy * GW + cx];
+          const v1 = solidField[cy * GW + cx + 1];
+          const v2 = solidField[(cy + 1) * GW + cx + 1];
+          const v3 = solidField[(cy + 1) * GW + cx];
+          const state = (v0 > T ? 1 : 0) | (v1 > T ? 2 : 0) | (v2 > T ? 4 : 0) | (v3 > T ? 8 : 0);
+          const lines = MS_EDGES[state];
+          for (let l = 0; l < lines.length; l++) {
+            const line = lines[l];
+            const pA = getEdgePoint(line[0], cx, cy, v0, v1, v2, v3, T);
+            const pB = getEdgePoint(line[1], cx, cy, v0, v1, v2, v3, T);
+            ctx.moveTo(pA.x, pA.y);
+            ctx.lineTo(pB.x, pB.y);
+          }
+        }
+      }
+      ctx.stroke();
+
+      // Dual Wave Emitters
+      function drawBeacon(bx, by, isSweep) {
+        ctx.save();
+        ctx.translate(bx, by);
+
+        const ringScale = (ticks * 0.05) % 1;
+        ctx.strokeStyle = isSweep ? 'rgba(255, 170, 0, 0.45)' : 'rgba(0, 240, 255, 0.45)';
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        ctx.arc(0, 0, 4 + ringScale * 10, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = '#0c1524';
+        ctx.strokeStyle = isSweep ? '#ffaa00' : '#00f0ff';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(0, 0, 3.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = isSweep ? '#ffea00' : '#ffffff';
+        ctx.beginPath();
+        ctx.arc(0, 0, 1.4, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (isSweep) {
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.lineTo(Math.cos(phase) * 4.8, Math.sin(phase) * 4.8);
+          ctx.stroke();
+        }
+
+        ctx.restore();
+      }
+
+      drawBeacon(ch.e1.x, ch.e1.y, false);
+      drawBeacon(ch.e2.x, ch.e2.y, true);
+
+      // Goal beacon
+      ctx.save();
+      ctx.translate(ch.goal.x, ch.goal.y);
+      const goalPulse = Math.sin(ticks * 0.08) * 0.8;
+      ctx.strokeStyle = '#ffea00';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 4.0 + goalPulse, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.rotate(ticks * 0.03);
+      ctx.fillStyle = 'rgba(255, 234, 0, 0.4)';
+      ctx.beginPath();
+      for (let k = 0; k < 3; k++) {
+        const a = (k * Math.PI * 2) / 3;
+        const gx = Math.cos(a) * 3.2;
+        const gy = Math.sin(a) * 3.2;
+        if (k === 0) ctx.moveTo(gx, gy);
+        else ctx.lineTo(gx, gy);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+
+      // First Screen Instructions drawn into canvas (at most four words)
+      if (gameState === S_ATTRACT) {
+        ctx.save();
+        ctx.fillStyle = '#00f0ff';
+        ctx.font = '700 3.8px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('TAP OR SPACE', core.x + 15, core.y - 7);
+        ctx.restore();
+      }
+
+      // Resonator Core (Rolling Sphere with velocity squash & stretch)
+      if (!core.dead) {
+        ctx.save();
+        ctx.translate(core.x, core.y);
+
+        const cvx = core.x - core.px;
+        const cvy = core.y - core.py;
+        const cSpd = Math.hypot(cvx, cvy);
+        if (cSpd > 0.3 && !prefersReducedMotion) {
+          const vAng = Math.atan2(cvy, cvx);
+          ctx.rotate(vAng);
+          const stretch = Math.min(1.4, 1 + cSpd * 0.3);
+          ctx.scale(stretch, 1 / stretch);
+          ctx.rotate(-vAng);
+        }
+
+        ctx.fillStyle = 'rgba(0, 240, 255, 0.28)';
+        ctx.beginPath();
+        ctx.arc(0, 0, core.r + 1.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#0b2034';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        ctx.arc(0, 0, core.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.rotate(core.angle);
+        ctx.strokeStyle = '#00f0ff';
+        ctx.lineWidth = 0.7;
+        ctx.beginPath();
+        ctx.moveTo(-core.r * 0.85, 0);
+        ctx.lineTo(core.r * 0.85, 0);
+        ctx.moveTo(0, -core.r * 0.85);
+        ctx.lineTo(0, core.r * 0.85);
+        ctx.stroke();
+
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(0, 0, 0.6, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.restore();
+      }
+
+      // Shockwaves
+      for (let s = shockwaves.length - 1; s >= 0; s--) {
+        const sw = shockwaves[s];
+        sw.r += sw.speed;
+        const alpha = Math.max(0, 1 - sw.r / sw.maxR);
+        if (alpha <= 0) {
+          shockwaves.splice(s, 1);
+          continue;
+        }
+        ctx.strokeStyle = sw.color;
+        ctx.globalAlpha = alpha;
+        ctx.lineWidth = 1.0;
+        ctx.beginPath();
+        ctx.arc(sw.x, sw.y, sw.r, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1.0;
+
+      // Particles
+      for (let p = particles.length - 1; p >= 0; p--) {
+        const pt = particles[p];
+        pt.x += pt.vx;
+        pt.y += pt.vy;
+        pt.life--;
+        if (pt.life <= 0) {
+          particles.splice(p, 1);
+          continue;
+        }
+        const pAlpha = pt.life / pt.maxLife;
+        ctx.fillStyle = pt.color;
+        ctx.globalAlpha = pAlpha;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, pt.size * (0.5 + pAlpha * 0.5), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1.0;
+
+      // Tap Flash
+      if (flashIntensity > 0.01) {
+        ctx.fillStyle = 'rgba(0, 240, 255, ' + flashIntensity + ')';
+        ctx.fillRect(0, 0, GW, GH);
+        flashIntensity *= 0.80;
+      }
+
+      ctx.restore();
+    }
+
+    // Fixed-Timestep Accumulator (Glenn Fiedler pattern) for deterministic speed across 60/120/144/240Hz screens
+    const FIXED_DT = 1000 / 60; // 16.666 ms
+    let accumulator = 0;
+    let lastTime = performance.now();
+    let physicsTicks = 0;
+
+    function loop(currentTime) {
+      requestAnimationFrame(loop);
+
+      if (isHidden) return;
+
+      let dt = currentTime - lastTime;
+      lastTime = currentTime;
+      if (dt > 100) dt = 100; // clamp max delta on lag spike or tab resume
+
+      accumulator += dt;
+
+      while (accumulator >= FIXED_DT) {
+        if (hitStop > 0) {
+          hitStop--;
+        } else {
+          if (gameState === S_PLAY) {
+            totalGameTime += FIXED_DT / 1000;
+          }
+          computeAcousticField();
+          stepFDTD(physicsTicks);
+          stepPhysics();
+          physicsTicks++;
+        }
+        accumulator -= FIXED_DT;
+      }
+
+      render(physicsTicks);
+    }
+
+    loadChamber(0);
+    requestAnimationFrame(loop);
+
+  })();
+  </script>
+</body>
+</html>
